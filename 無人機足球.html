@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>無人機足球練習程式 - 自動演示版</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; background-color: #000; overflow: hidden; font-family: "Microsoft JhengHei", sans-serif; }
+        #ui-layer {
+            position: absolute;
+            top: 10px;
+            width: 100%;
+            display: flex;
+            justify-content: center;
+            pointer-events: none;
+            color: white;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+        .ui-container {
+            display: flex;
+            gap: 20px;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 10px 20px;
+            border-radius: 10px;
+            border: 1px solid #444;
+            align-items: center;
+        }
+        .stat-box { text-align: center; }
+        .label { font-size: 12px; color: #aaa; }
+        .value { font-size: 20px; font-weight: bold; }
+        #flash-overlay {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: white;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.1s;
+        }
+        #mode-indicator {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: #44ff44;
+            background: rgba(0,0,0,0.6);
+            padding: 5px 15px;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="flash-overlay"></div>
+<div id="ui-layer">
+    <div class="ui-container">
+        <div class="stat-box">
+            <div class="label">時間</div>
+            <div id="timer" class="value">演示中</div>
+        </div>
+        <div class="stat-box">
+            <div class="label">模式</div>
+            <div id="view-mode" class="value">自動展示 / 隨機視角</div>
+        </div>
+        <div class="stat-box">
+            <div class="label">選手</div>
+            <div class="value">一甲國小</div>
+        </div>
+        <div class="stat-box">
+            <div class="label">得分</div>
+            <div id="score" class="value" style="color: #ff4444;">0</div>
+        </div>
+    </div>
+</div>
+<div id="mode-indicator">自動演示中 (按 ESC 停止)</div>
+
+<script>
+/**
+ * 配置與常數
+ */
+const WORLD = {
+    w: 800, h: 800, d: 2000,
+    prepZoneZ: 200,
+    goalZ: 1500, 
+    goalY: 400,
+    goalSize: 160
+};
+
+let score = 0;
+let isDemoMode = true;
+let hasAttackPower = true;
+let drone, ballFrame, goalLine;
+let scene, camera, renderer, bubbles = [];
+let keys = {};
+
+// 演示相關參數
+let interference = new THREE.Vector3();
+let demoTarget = new THREE.Vector3(0, WORLD.goalY, WORLD.goalZ);
+let autoMoveSpeed = 6;
+let isWaitingForReset = false; // 是否正在等待恢復攻擊權後重置
+
+/**
+ * 初始化
+ */
+window.onload = () => {
+    initScene();
+    createEnvironment();
+    createGoal();
+    createDrone();
+    createBubbles();
+    setupControls();
+    
+    randomizeView();
+    animate();
+};
+
+function initScene() {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x000000);
+
+    camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 5000);
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+    const pointLight = new THREE.PointLight(0xffffff, 0.8);
+    pointLight.position.set(0, 800, 1000);
+    scene.add(pointLight);
+}
+
+function createEnvironment() {
+    const orangeMat = new THREE.LineBasicMaterial({ color: 0xffa500, transparent: true, opacity: 0.3 });
+    const gridGroup = new THREE.Group();
+    const step = 100;
+    const halfW = WORLD.w / 2;
+    
+    for (let y = 0; y <= WORLD.h; y += step) {
+        for (let x = -halfW; x <= halfW; x += step) {
+            const points = [new THREE.Vector3(x, y, 0), new THREE.Vector3(x, y, WORLD.d)];
+            gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), orangeMat));
+        }
+    }
+    for (let z = 0; z <= WORLD.d; z += step) {
+        for (let y = 0; y <= WORLD.h; y += step) {
+            const points = [new THREE.Vector3(-halfW, y, z), new THREE.Vector3(halfW, y, z)];
+            gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), orangeMat));
+        }
+    }
+    for (let z = 0; z <= WORLD.d; z += step) {
+        for (let x = -halfW; x <= halfW; x += step) {
+            const points = [new THREE.Vector3(x, 0, z), new THREE.Vector3(x, WORLD.h, z)];
+            gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), orangeMat));
+        }
+    }
+    scene.add(gridGroup);
+
+    const whiteMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2 });
+    const prepGrid = new THREE.Group();
+    for (let x = -halfW; x <= halfW; x += step) {
+        prepGrid.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, 0, WORLD.prepZoneZ), new THREE.Vector3(x, WORLD.h, WORLD.prepZoneZ)]), whiteMat));
+    }
+    for (let y = 0; y <= WORLD.h; y += step) {
+        prepGrid.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-halfW, y, WORLD.prepZoneZ), new THREE.Vector3(halfW, y, WORLD.prepZoneZ)]), whiteMat));
+    }
+    scene.add(prepGrid);
+}
+
+function createGoal() {
+    const torusGeo = new THREE.TorusGeometry(WORLD.goalSize/2, 10, 16, 100);
+    const torusMat = new THREE.MeshStandardMaterial({ 
+        color: 0xff0000, 
+        transparent: true, 
+        opacity: 0.7,
+        emissive: 0xff0000,
+        emissiveIntensity: 0.5
+    });
+    const goal = new THREE.Mesh(torusGeo, torusMat);
+    goal.position.set(0, WORLD.goalY, WORLD.goalZ);
+    scene.add(goal);
+}
+
+function createDrone() {
+    drone = new THREE.Group();
+    const cubeGeo = new THREE.BoxGeometry(80, 20, 80);
+    const cubeMat = new THREE.MeshStandardMaterial({ color: 0x888888, transparent: true, opacity: 0.8 });
+    const body = new THREE.Mesh(cubeGeo, cubeMat);
+    drone.add(body);
+
+    const blueLight = createLamp(0x0000ff, 15);
+    blueLight.position.set(0, 0, 40);
+    blueLight.userData = { type: 'front' };
+    drone.add(blueLight);
+
+    for(let i=-1; i<=1; i++) {
+        const redLight = createLamp(0xff0000, 10);
+        redLight.position.set(i*25, 0, -40);
+        redLight.userData = { type: 'back' };
+        drone.add(redLight);
+    }
+
+    ballFrame = new THREE.Group();
+    const lineMat = new THREE.LineBasicMaterial({ color: 0x00ffff });
+    for(let i=0; i<3; i++) {
+        const circleGeom = new THREE.TorusGeometry(50, 0.5, 8, 50);
+        const r1 = new THREE.Mesh(circleGeom, lineMat.clone());
+        r1.rotation.y = (Math.PI / 3) * i;
+        ballFrame.add(r1);
+        const r2 = new THREE.Mesh(circleGeom, lineMat.clone());
+        r2.rotation.x = Math.PI / 2;
+        r2.position.y = -30 + (i * 30);
+        r2.scale.set(1 - (Math.abs(r2.position.y)/70), 1 - (Math.abs(r2.position.y)/70), 1);
+        ballFrame.add(r2);
+    }
+    drone.add(ballFrame);
+    resetDronePosition();
+    scene.add(drone);
+
+    goalLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 10, gapSize: 5 }));
+    scene.add(goalLine);
+}
+
+function createLamp(color, size) {
+    return new THREE.Mesh(new THREE.SphereGeometry(size/2, 16, 16), new THREE.MeshBasicMaterial({ color: color }));
+}
+
+function createBubbles() {
+    for(let i=0; i<50; i++) {
+        const radius = Math.random() * 30 + 10;
+        const bubble = new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 16), new THREE.MeshStandardMaterial({
+            color: new THREE.Color(`hsl(${Math.random()*360}, 70%, 50%)`),
+            transparent: true, opacity: 0.4
+        }));
+        bubble.position.set((Math.random()-0.5) * 2000, Math.random() * 1000, (Math.random()-0.5) * 3000);
+        bubble.userData = { vel: new THREE.Vector3((Math.random()-0.5)*2, (Math.random()-0.5)*2, (Math.random()-0.5)*2) };
+        bubbles.push(bubble);
+        scene.add(bubble);
+    }
+}
+
+/**
+ * 演示重置與隨機
+ */
+function randomizeView() {
+    // 隨機視角 (移除俯瞰)
+    const viewType = Math.floor(Math.random() * 3);
+    switch(viewType) {
+        case 0: // 短邊正視
+            camera.position.set(0, 200, -500);
+            camera.lookAt(0, 400, 1000);
+            document.getElementById('view-mode').innerText = "自動展示 / 短邊視角";
+            break;
+        case 1: // 長邊側視
+            camera.position.set(850, 400, 1000);
+            camera.lookAt(0, 400, 1000);
+            document.getElementById('view-mode').innerText = "自動展示 / 長邊視角";
+            break;
+        case 2: // 斜角追蹤
+            camera.position.set(-600, 500, -200);
+            camera.lookAt(0, 400, 1000);
+            document.getElementById('view-mode').innerText = "自動展示 / 斜角視角";
+            break;
+    }
+
+    // 隨機干擾
+    interference.set(
+        (Math.random() - 0.5) * 0.4,
+        (Math.random() - 0.5) * 0.4,
+        (Math.random() - 0.5) * 0.4
+    );
+}
+
+function handleAutoPilot() {
+    if (!isDemoMode) return;
+
+    // 定義目前目標 (若有攻擊權往球框，否則必須確實飛回預備區 Z < 100)
+    let currentTarget;
+    if (hasAttackPower) {
+        currentTarget = demoTarget.clone();
+    } else {
+        // 回航目標點
+        currentTarget = new THREE.Vector3(0, 250, 50); 
+    }
+    
+    let direction = new THREE.Vector3().subVectors(currentTarget, drone.position).normalize();
+    direction.add(interference);
+    direction.normalize();
+
+    drone.position.addScaledVector(direction, autoMoveSpeed);
+    
+    let lookTarget = currentTarget.clone();
+    lookTarget.y = drone.position.y;
+    drone.lookAt(lookTarget);
+}
+
+function updateDroneFrameColor() {
+    ballFrame.children.forEach(child => {
+        child.material.color.set(hasAttackPower ? 0x00ffff : 0xff0000);
+    });
+}
+
+function resetDronePosition() {
+    const rx = (Math.random() - 0.5) * (WORLD.w - 120);
+    const rz = Math.random() * (WORLD.prepZoneZ - 120) + 60;
+    drone.position.set(rx, 50, rz);
+}
+
+function setupControls() {
+    window.addEventListener('keydown', (e) => { 
+        if (e.key === 'Escape') {
+            isDemoMode = !isDemoMode;
+            document.getElementById('mode-indicator').innerText = isDemoMode ? "自動演示中 (按 ESC 停止)" : "手動練習中 (按 ESC 演示)";
+            document.getElementById('view-mode').innerText = isDemoMode ? "自動展示 / 隨機視角" : "手動操控模式";
+        }
+        keys[e.key.toLowerCase()] = true; 
+    });
+    window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+}
+
+function flashScreen() {
+    const overlay = document.getElementById('flash-overlay');
+    overlay.style.opacity = '0.5';
+    setTimeout(() => overlay.style.opacity = '0', 100);
+}
+
+function animate() {
+    requestAnimationFrame(animate);
+    const time = Date.now() * 0.001;
+    
+    if (isDemoMode) {
+        handleAutoPilot();
+    } else {
+        handleManualInput();
+    }
+    
+    updatePhysics();
+    updateVisuals(time);
+    renderer.render(scene, camera);
+}
+
+function handleManualInput() {
+    if (keys['arrowup']) drone.translateZ(15);
+    if (keys['arrowdown']) drone.translateZ(-15);
+    if (keys['arrowleft']) drone.translateX(8);
+    if (keys['arrowright']) drone.translateX(-8);
+    if (keys['w']) drone.position.y += 8;
+    if (keys['s']) drone.position.y -= 8;
+    if (keys['a']) drone.rotation.y += 0.05;
+    if (keys['d']) drone.rotation.y -= 0.05;
+}
+
+function updatePhysics() {
+    const halfW = WORLD.w / 2 - 50;
+    const halfH = WORLD.h - 50;
+    const halfD = WORLD.d - 50;
+
+    // 邊界限制
+    if (Math.abs(drone.position.x) > halfW) drone.position.x = Math.sign(drone.position.x) * (halfW - 5);
+    if (drone.position.y < 50 || drone.position.y > halfH) drone.position.y = Math.max(50, Math.min(halfH, drone.position.y));
+    if (drone.position.z < 50 || drone.position.z > halfD) drone.position.z = Math.max(50, Math.min(halfD, drone.position.z));
+
+    // 得分判定 (前進方向穿過 Z 軸)
+    const distToGoalCenter = drone.position.distanceTo(demoTarget);
+    if (hasAttackPower && distToGoalCenter < 75 && Math.abs(drone.position.z - WORLD.goalZ) < 25) {
+        score++;
+        document.getElementById('score').innerText = score;
+        flashScreen();
+        hasAttackPower = false;
+        updateDroneFrameColor();
+        
+        // 得分後掉到地面，暫停並準備回線
+        drone.position.y = 50;
+    }
+
+    // 恢復攻擊權判定 (必須確實回到預備區)
+    if (!hasAttackPower && drone.position.z < WORLD.prepZoneZ) {
+        hasAttackPower = true;
+        updateDroneFrameColor();
+        flashScreen(); // 恢復時閃爍
+
+        // 演示模式下，恢復後才觸發下一次重置
+        if (isDemoMode) {
+            randomizeView();
+        }
+    }
+}
+
+function updateVisuals(time) {
+    drone.children.forEach(child => {
+        if (child.userData.type === 'front') child.visible = Math.floor(time * 2) % 2 === 0;
+        else if (child.userData.type === 'back') child.visible = Math.floor(time * 8) % 2 === 0;
+    });
+
+    const points = [drone.position, demoTarget];
+    goalLine.geometry.setFromPoints(points);
+    goalLine.computeLineDistances();
+
+    bubbles.forEach(b => {
+        b.position.add(b.userData.vel);
+        if(Math.abs(b.position.x) > 1500) b.userData.vel.x *= -1;
+        if(b.position.y > 1000 || b.position.y < 0) b.userData.vel.y *= -1;
+        if(Math.abs(b.position.z) > 2000) b.userData.vel.z *= -1;
+    });
+}
+
+window.onresize = () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+};
+</script>
+</body>
+</html>
