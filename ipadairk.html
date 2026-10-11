@@ -3,7 +3,7 @@
 <head>
     <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <title>無人機足球 - iPad 陀螺儀穿越練習</title>
+    <title>無人機足球 - iPad 陀螺儀指哪去哪</title>
     <style>
         body {
             margin: 0;
@@ -16,7 +16,6 @@
         canvas {
             display: block;
         }
-        /* UI 基礎設定 */
         .overlay {
             position: absolute;
             top: 0; left: 0; width: 100%; height: 100%;
@@ -51,7 +50,6 @@
         }
         button:hover { background: #ffa600; box-shadow: 0 0 10px #ff8800; }
         
-        /* 遊戲內 HUD */
         #hud {
             position: absolute; top: 15px; left: 15px; right: 15px;
             display: flex; justify-content: space-between;
@@ -63,7 +61,6 @@
             padding: 8px 20px; border-radius: 8px; backdrop-filter: blur(2px);
         }
         
-        /* 閃爍特效 */
         #flash-fx {
             position: absolute; top:0; left:0; width:100%; height:100%;
             background: #fff; opacity: 0; pointer-events: none; z-index: 20;
@@ -73,7 +70,6 @@
 </head>
 <body>
 
-    <!-- 遊戲 UI 疊層 -->
     <div id="flash-fx"></div>
     
     <div id="hud">
@@ -90,7 +86,7 @@
             <p>請輸入名稱 (預設:一甲國小練習生)</p>
             <input type="text" id="input-name" placeholder="輸入姓名" autocomplete="off">
             <br>
-            <button onclick="requestGyroAndStart()">啟用陀螺儀並開始</button>
+            <button onclick="requestGyroAndStart()">點擊解鎖陀螺儀並開始</button>
         </div>
     </div>
 
@@ -104,22 +100,20 @@
         </div>
     </div>
 
-    <!-- Three.js Library -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 
     <script>
-        // === 系統變數 ===
         let studentName = "";
-        let gameState = "NAME"; // NAME, PLAYING, GAMEOVER
+        let gameState = "NAME"; 
         let score = 0;
-        let timeLeft = 180; // 3分鐘
+        let timeLeft = 180;
         let startTime = 0;
         let shakeTime = 0;
         
-        // 陀螺儀感測原始數值
-        let gyro = { beta: 0, gamma: 0, alpha: 0 };
+        // 陀螺儀校正基準與即時數值
+        let calibrationOffset = { beta: 0, gamma: 0 };
+        let isCalibrated = false;
 
-        // === Three.js 核心設定 ===
         const scene = new THREE.Scene();
         scene.background = new THREE.Color(0x0a0a0a);
         
@@ -128,14 +122,12 @@
         renderer.setSize(window.innerWidth, window.innerHeight);
         document.body.appendChild(renderer.domElement);
 
-        // 燈光與環境
         const ambientLight = new THREE.AmbientLight(0x404040, 1.5);
         scene.add(ambientLight);
         const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
         dirLight.position.set(10, 20, 10);
         scene.add(dirLight);
 
-        // 3D 空間參考線 (地面網格)
         const gridHelper = new THREE.GridHelper(200, 100, 0xff8800, 0x663300);
         scene.add(gridHelper);
 
@@ -144,7 +136,6 @@
         let nameWalls = [];
         let activeHoop = null;
 
-        // === 無人機生成函數 ===
         function createDrone(isPlayer) {
             const group = new THREE.Group();
             const radius = 0.6;
@@ -204,7 +195,6 @@
 
         const player = createDrone(true);
         player.group.position.set(0, 5, 0);
-        let pVel = new THREE.Vector3();
         scene.add(player.group);
 
         const ai = createDrone(false);
@@ -212,7 +202,6 @@
         let aiTarget = new THREE.Vector3();
         scene.add(ai.group);
 
-        // === 環境物件生成 ===
         function spawnObstacles() {
             const geos = [
                 new THREE.BoxGeometry(2,2,2),
@@ -305,13 +294,14 @@
         }
         activeHoop = createHoop();
 
-        // === 陀螺儀初始化與權限請求 ===
+        let latestBeta = 0;
+        let latestGamma = 0;
+
         function requestGyroAndStart() {
             const name = document.getElementById('input-name').value.trim() || "一甲國小練習生";
             studentName = name;
             updateNameWalls(studentName);
 
-            // 針對 iOS 13+ 請求陀螺儀權限
             if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
                 DeviceOrientationEvent.requestPermission().then(permissionState => {
                     if (permissionState === 'granted') {
@@ -324,6 +314,13 @@
                 window.addEventListener('deviceorientation', handleOrientation, true);
             }
 
+            // 點擊開始時，抓取當前拿平板的角度作為「中心點（停止/水平基準）」
+            setTimeout(() => {
+                calibrationOffset.beta = latestBeta;
+                calibrationOffset.gamma = latestGamma;
+                isCalibrated = true;
+            }, 300);
+
             document.getElementById('screen-name').style.display = 'none';
             document.getElementById('hud').style.opacity = 1;
             document.getElementById('hud-name').innerText = "選手: " + studentName;
@@ -332,24 +329,19 @@
             startTime = Date.now();
         }
 
-        // 接收 iPad 陀螺儀事件，並支援橫/直畫面轉換適應
         function handleOrientation(e) {
             if (e.beta === null || e.gamma === null) return;
             
-            let beta = e.beta;   3
-            let gamma = e.gamma; 
-
-            // 偵測 iPad 當前是橫屏還是直屏 (window.orientation 或 screen.orientation)
+            let beta = e.beta;
+            let gamma = e.gamma;
             let orientation = window.orientation || (screen.orientation ? screen.orientation.angle : 0);
 
             if (Math.abs(orientation) === 90) {
-                // 橫屏模式 (Landscape)：交換 beta 與 gamma 的對應軸向
-                gyro.beta = -gamma;  // 前傾/後傾
-                gyro.gamma = beta;   // 左傾/右傾
+                latestBeta = -gamma;
+                latestGamma = beta;
             } else {
-                // 直屏模式 (Portrait)
-                gyro.beta = beta;
-                gyro.gamma = gamma;
+                latestBeta = beta;
+                latestGamma = gamma;
             }
         }
 
@@ -359,68 +351,69 @@
             setTimeout(() => { fx.style.opacity = 0; }, 150);
         }
 
-        // === 物理與遊戲邏輯更新 (仿穿越式無人機中慢速前進) ===
+        // === 核心控制：指哪就去哪 ===
         function updatePhysics() {
             if (gameState !== "PLAYING") return;
 
-            // 1. 陀螺儀對應航向與姿態控制
-            // 左右傾斜 (gamma) 控制轉向 (Yaw) 及側移
-            let targetYawRate = -(gyro.gamma / 45) * 0.04; 
-            player.group.rotation.y += targetYawRate;
+            if (!isCalibrated) {
+                calibrationOffset.beta = latestBeta;
+                calibrationOffset.gamma = latestGamma;
+                isCalibrated = true;
+            }
 
-            // 前後傾斜 (beta) 控制俯仰與高度，並維持中慢速前進
-            // 讓平放時有一個基礎前進俯角，確保自動中慢速向前飛行
-            let forwardSpeed = 0.12; // 中慢速前進基底
-            let pitchInput = (gyro.beta - 30) / 45; // 假設拿平板舒適視角約傾斜 30 度為平衡點
-            
-            let targetPitch = pitchInput * 0.4;
-            let targetRoll = (gyro.gamma / 45) * 0.4;
+            // 計算相對於基準中心點的偏離量 (-1 到 1 左右)
+            let diffBeta = latestBeta - calibrationOffset.beta;   // 前後傾斜
+            let diffGamma = latestGamma - calibrationOffset.gamma; // 左右傾斜
 
+            // 限制最大靈敏度範圍
+            let inputX = Math.max(-1, Math.min(1, diffGamma / 25)); // 左右移/轉向
+            let inputZ = Math.max(-1, Math.min(1, diffBeta / 25));  // 前後進退
+            let inputY = Math.max(-1, Math.min(1, -diffBeta / 30)); // 俯仰帶動高度
+
+            // 1. 轉向：左右傾斜直接決定機頭轉向
+            player.group.rotation.y -= inputX * 0.04;
+
+            // 2. 隨時保持中慢速前進，並由傾斜微調速度與方向
+            let baseSpeed = 0.15; // 基礎中慢速前進
+            let moveDir = new THREE.Vector3(inputX * 0.8, inputY * 0.3, -1 - inputZ * 0.8);
+            moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), player.group.rotation.y);
+
+            let targetVx = moveDir.x * baseSpeed;
+            let targetVy = moveDir.y * baseSpeed;
+            let targetVz = moveDir.z * baseSpeed;
+
+            player.group.position.x += targetVx;
+            player.group.position.y += targetVy;
+            player.group.position.z += targetVz;
+
+            // 傾斜視覺角度回饋
+            let targetPitch = inputZ * 0.4;
+            let targetRoll = inputX * 0.4;
             player.group.rotation.x += (targetPitch - player.group.rotation.x) * 0.1;
             player.group.rotation.z += (-targetRoll - player.group.rotation.z) * 0.1;
 
-            // 根據機頭朝向與傾斜決定三維移動向量
-            let moveDir = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), player.group.rotation.y);
-            
-            // 高度隨 beta 微調
-            let targetVy = -pitchInput * 0.08;
-            pVel.y += (targetVy - pVel.y) * 0.1;
-
-            pVel.x = moveDir.x * forwardSpeed;
-            pVel.z = moveDir.z * forwardSpeed;
-
-            player.group.position.add(pVel);
             player.props.forEach(p => p.rotation.y += 1.5);
 
-            // 限制最低高度
             if (player.group.position.y < player.radius) {
                 player.group.position.y = player.radius;
             }
 
-            // 2. 障礙物碰撞偵測
+            // 3. 障礙物碰撞偵測
             let pPos = player.group.position;
             for(let obs of obstacles) {
                 if (pPos.distanceTo(obs.position) < (player.radius + obs.userData.radius)) {
-                    pVel.multiplyScalar(-0.5);
-                    pPos.add(pVel);
+                    pPos.z += 0.5; // 彈開
                     shakeTime = 15;
                 }
             }
 
-            // 3. 目標框穿越判定
+            // 4. 目標框穿越判定
             if (activeHoop) {
                 let V = pPos.clone().sub(activeHoop.mesh.position);
                 let currentDot = V.dot(activeHoop.normal);
                 let distToPlane = Math.abs(currentDot);
                 let radialDist = V.clone().sub(activeHoop.normal.clone().multiplyScalar(currentDot)).length();
                 
-                if (distToPlane < player.radius + activeHoop.tube) {
-                    if (Math.abs(radialDist - activeHoop.radius) < player.radius + activeHoop.tube) {
-                        pVel.multiplyScalar(-0.5);
-                        shakeTime = 10;
-                    }
-                }
-
                 if (activeHoop.prevDot !== undefined && (currentDot * activeHoop.prevDot < 0)) {
                     if (radialDist < activeHoop.radius) {
                         score++;
@@ -435,7 +428,7 @@
                 activeHoop.prevDot = currentDot;
             }
 
-            // 4. AI 無人機邏輯
+            // 5. AI 無人機邏輯
             let aiDir = aiTarget.clone().sub(ai.group.position);
             if (aiDir.length() < 2) {
                 aiTarget.set((Math.random()-0.5)*40, Math.random()*10+5, (Math.random()-0.5)*40);
@@ -444,13 +437,12 @@
             ai.group.lookAt(aiTarget);
             ai.props.forEach(p => p.rotation.y += 1.0);
 
-            // 5. 燈光狀態更新
+            // 6. 燈光與攝影機跟隨
             let t = Date.now();
             player.frontLight.intensity = (Math.sin(t * 0.01) > 0) ? 2 : 0;
             player.rearLight.intensity = (Math.sin(t * 0.03) > 0) ? 2 : 0;
             ai.frontLight.intensity = (Math.sin(t * 0.005) > 0) ? 2 : 0;
 
-            // 6. 攝影機跟隨 (第一人稱 / 近距追尾視角)
             let camOffset = new THREE.Vector3(0, 2.5, 6);
             camOffset.applyMatrix4(new THREE.Matrix4().makeRotationY(player.group.rotation.y));
             let targetCamPos = player.group.position.clone().add(camOffset);
@@ -466,7 +458,6 @@
             camera.lookAt(player.group.position);
         }
 
-        // === HUD 與計時更新 ===
         function updateHUD() {
             if (gameState === "PLAYING") {
                 let passedStr = Math.floor((Date.now() - startTime) / 1000);
@@ -489,7 +480,6 @@
             }
         }
 
-        // === 主迴圈 ===
         function animate() {
             requestAnimationFrame(animate);
             updatePhysics();
